@@ -414,3 +414,50 @@ def test_exhausted_expired_event_is_marked_failed(db_ctx):
         assert row["leaseExpiresAt"] is None
         assert row["workerId"] is None
 
+
+def test_no_eligible_candidate_marks_event_processed_and_leaves_slot_available(db_ctx):
+    sf = db_ctx["sf"]
+    interviewer = db_ctx["make_interviewer"]()
+    slot = db_ctx["make_slot"](interviewer, status="AVAILABLE", hours_ahead=216)
+    ev_id = db_ctx["make_outbox_event"]("BOOKING_CANCELLED", slot, {"slotId": slot})
+
+    res = process_next_event(sf, max_attempts=5, lease_seconds=60)
+    assert res is not None
+    assert res["status"] == "no_eligible_candidates"
+
+    with sf() as s:
+        assert s.execute(text("SELECT status FROM outbox_events WHERE id = :id"), {"id": ev_id}).scalar() == "PROCESSED"
+        assert s.execute(text("SELECT COUNT(*) FROM processed_events WHERE eventId = :id"), {"id": ev_id}).scalar() == 1
+        assert s.execute(text("SELECT status FROM interview_slots WHERE id = :id"), {"id": slot}).scalar() == "AVAILABLE"
+        assert s.execute(text("SELECT COUNT(*) FROM bookings WHERE slotId = :id"), {"id": slot}).scalar() == 0
+
+
+def test_concurrent_workers_processing_same_event_assign_exactly_once(db_ctx):
+    sf = db_ctx["sf"]
+    interviewer = db_ctx["make_interviewer"]()
+    slot = db_ctx["make_slot"](interviewer, status="AVAILABLE", hours_ahead=240)
+    c1 = db_ctx["make_user"]()
+    c2 = db_ctx["make_user"]()
+    e1 = db_ctx["make_waitlist_entry"](c1, slot, status="WAITING", created_offset=-120)
+    e2 = db_ctx["make_waitlist_entry"](c2, slot, status="WAITING", created_offset=-60)
+    ev_id = db_ctx["make_outbox_event"]("BOOKING_CANCELLED", slot, {"slotId": slot})
+
+    claim = claim_next_pending_event(sf, max_attempts=5, lease_seconds=60)
+    assert claim is not None and claim["id"] == ev_id
+
+    # Two workers race to process the exact same claimed event concurrently against real MySQL.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(process_claimed_event, sf, dict(claim), 5, 60)
+        f2 = pool.submit(process_claimed_event, sf, dict(claim), 5, 60)
+        statuses = sorted([f1.result()["status"], f2.result()["status"]])
+
+    assert statuses == ["assigned", "duplicate_skipped"]
+
+    with sf() as s:
+        assert s.execute(text("SELECT COUNT(*) FROM bookings WHERE slotId = :id AND status = 'CONFIRMED'"), {"id": slot}).scalar() == 1
+        assert s.execute(text("SELECT status FROM interview_slots WHERE id = :id"), {"id": slot}).scalar() == "BOOKED"
+        assert s.execute(text("SELECT status FROM waitlist_entries WHERE id = :id"), {"id": e1}).scalar() == "ASSIGNED"
+        assert s.execute(text("SELECT status FROM waitlist_entries WHERE id = :id"), {"id": e2}).scalar() == "WAITING"
+        assert s.execute(text("SELECT status FROM outbox_events WHERE id = :id"), {"id": ev_id}).scalar() == "PROCESSED"
+        assert s.execute(text("SELECT COUNT(*) FROM processed_events WHERE eventId = :id"), {"id": ev_id}).scalar() == 1
+
