@@ -138,16 +138,20 @@ model WaitlistEntry {
 }
 
 model OutboxEvent {
-  id          String       @id @default(uuid())
-  eventType   String
-  aggregateId String
-  payload     Json
-  status      OutboxStatus @default(PENDING)
-  attempts    Int          @default(0)
-  createdAt   DateTime     @default(now())
-  processedAt DateTime?
+  id             String       @id @default(uuid())
+  eventType      String
+  aggregateId    String
+  payload        Json
+  status         OutboxStatus @default(PENDING)
+  attempts       Int          @default(0)
+  claimedAt      DateTime?
+  leaseExpiresAt DateTime?
+  workerId       String?
+  createdAt      DateTime     @default(now())
+  processedAt    DateTime?
 
   @@index([status, createdAt])
+  @@index([status, leaseExpiresAt])
   @@index([aggregateId])
   @@index([eventType])
   @@map("outbox_events")

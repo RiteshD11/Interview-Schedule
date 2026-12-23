@@ -2,6 +2,7 @@ import { UserRole } from '@prisma/client';
 import { NextFunction, Request, Response, Router } from 'express';
 import { prisma } from '../config/prisma';
 import * as bookingController from '../controllers/booking.controller';
+import * as waitlistController from '../controllers/waitlist.controller';
 import { authenticate } from '../middleware/auth.middleware';
 import { authorizeRoles } from '../middleware/authorize.middleware';
 import {
@@ -16,6 +17,7 @@ import {
   listAvailableSlotsQuerySchema,
   rescheduleBookingSchema,
 } from '../validation/booking.validation';
+import { joinWaitlistSchema } from '../validation/waitlist.validation';
 
 const router = Router();
 
@@ -76,5 +78,8 @@ router.post(
   validateBody(rescheduleBookingSchema),
   bookingController.reschedule,
 );
+
+// Waitlist enrollment
+router.post('/waitlist', validateBody(joinWaitlistSchema), waitlistController.enroll);
 
 export default router;
