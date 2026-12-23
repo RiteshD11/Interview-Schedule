@@ -1,6 +1,7 @@
 import { BookingStatus, Prisma, SlotStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { HttpError } from '../utils/httpError';
+import { runWithDeadlockRetry } from '../utils/transaction';
 import {
   CreateBookingInput,
   ListAvailableSlotsQuery,
@@ -111,7 +112,8 @@ export const listAvailableSlots = async (query: ListAvailableSlotsQuery) => {
 };
 
 export const createBooking = async (candidateId: string, input: CreateBookingInput) => {
-  return prisma.$transaction(async (tx) => {
+  return runWithDeadlockRetry(() =>
+    prisma.$transaction(async (tx) => {
     // 1. Lock candidate row to serialize concurrent booking attempts by the same candidate.
     await lockCandidateRow(tx, candidateId);
 
@@ -178,7 +180,8 @@ export const createBooking = async (candidateId: string, input: CreateBookingInp
         status: SlotStatus.BOOKED,
       },
     };
-  });
+  }),
+  );
 };
 
 export const listCandidateBookings = async (candidateId: string) => {
@@ -207,7 +210,8 @@ export const getCandidateBookingById = async (candidateId: string, bookingId: st
 };
 
 export const cancelCandidateBooking = async (candidateId: string, bookingId: string) => {
-  return prisma.$transaction(async (tx) => {
+  return runWithDeadlockRetry(() =>
+    prisma.$transaction(async (tx) => {
     await lockCandidateRow(tx, candidateId);
 
     const existing = await tx.booking.findFirst({
@@ -256,7 +260,8 @@ export const cancelCandidateBooking = async (candidateId: string, bookingId: str
         status: updatedSlotStatus,
       },
     };
-  });
+  }),
+  );
 };
 
 export const rescheduleCandidateBooking = async (
@@ -264,7 +269,8 @@ export const rescheduleCandidateBooking = async (
   bookingId: string,
   input: RescheduleBookingInput,
 ) => {
-  return prisma.$transaction(async (tx) => {
+  return runWithDeadlockRetry(() =>
+    prisma.$transaction(async (tx) => {
     // 1. Lock candidate row first.
     await lockCandidateRow(tx, candidateId);
 
@@ -355,5 +361,6 @@ export const rescheduleCandidateBooking = async (
         status: SlotStatus.BOOKED,
       },
     };
-  });
+  }),
+  );
 };

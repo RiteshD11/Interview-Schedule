@@ -18,8 +18,9 @@ export const errorHandler = (
   _next: NextFunction,
 ): void => {
   const statusCode = err.statusCode ?? 500;
+  const isPrismaError = err.name.startsWith('PrismaClient');
   const message =
-    statusCode === 500 && env.isProduction
+    statusCode === 500 && (env.isProduction || isPrismaError)
       ? 'Internal server error'
       : err.message || 'Internal server error';
 
@@ -30,6 +31,6 @@ export const errorHandler = (
   res.status(statusCode).json({
     status: 'error',
     message,
-    ...(env.isProduction ? {} : { stack: err.stack }),
+    ...(env.isProduction || isPrismaError ? {} : { stack: err.stack }),
   });
 };

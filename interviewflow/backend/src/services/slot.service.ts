@@ -1,6 +1,7 @@
 import { BookingStatus, Prisma, SlotStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { HttpError } from '../utils/httpError';
+import { runWithDeadlockRetry } from '../utils/transaction';
 import {
   CreateSlotInput,
   ListSlotsQuery,
@@ -91,24 +92,26 @@ export const createSlot = async (input: CreateSlotInput) => {
   assertValidTimeRange(input.startTime, input.endTime);
 
   try {
-    return await prisma.$transaction(async (tx) => {
-      const locked = await lockInterviewerRows(tx, [input.interviewerId]);
-      if (!locked.has(input.interviewerId)) {
-        throw new HttpError(404, 'Interviewer not found');
-      }
+    return await runWithDeadlockRetry(() =>
+      prisma.$transaction(async (tx) => {
+        const locked = await lockInterviewerRows(tx, [input.interviewerId]);
+        if (!locked.has(input.interviewerId)) {
+          throw new HttpError(404, 'Interviewer not found');
+        }
 
-      await assertNoOverlap(tx, input.interviewerId, input.startTime, input.endTime);
+        await assertNoOverlap(tx, input.interviewerId, input.startTime, input.endTime);
 
-      return tx.interviewSlot.create({
-        data: {
-          interviewerId: input.interviewerId,
-          startTime: input.startTime,
-          endTime: input.endTime,
-          status: SlotStatus.AVAILABLE,
-        },
-        select: slotSelect,
-      });
-    });
+        return tx.interviewSlot.create({
+          data: {
+            interviewerId: input.interviewerId,
+            startTime: input.startTime,
+            endTime: input.endTime,
+            status: SlotStatus.AVAILABLE,
+          },
+          select: slotSelect,
+        });
+      }),
+    );
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       throw new HttpError(
@@ -162,59 +165,86 @@ export const getSlotById = async (id: string) => {
 
 export const updateSlot = async (id: string, input: UpdateSlotInput) => {
   try {
-    return await prisma.$transaction(async (tx) => {
-      // Lock the target slot row first to read consistent current values.
-      const existingRows = await tx.$queryRaw<
-        Array<{
-          id: string;
-          interviewerId: string;
-          startTime: Date;
-          endTime: Date;
-          status: SlotStatus;
-        }>
-      >`
-        SELECT id, interviewerId, startTime, endTime, status
-        FROM interview_slots
-        WHERE id = ${id}
-        FOR UPDATE
-      `;
+    return await runWithDeadlockRetry(() =>
+      prisma.$transaction(async (tx) => {
+        // Lock the target slot row first to read consistent current values.
+        const existingRows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            interviewerId: string;
+            startTime: Date;
+            endTime: Date;
+            status: SlotStatus;
+          }>
+        >`
+          SELECT id, interviewerId, startTime, endTime, status
+          FROM interview_slots
+          WHERE id = ${id}
+          FOR UPDATE
+        `;
 
-      if (existingRows.length === 0) {
-        throw new HttpError(404, 'Interview slot not found');
-      }
+        if (existingRows.length === 0) {
+          throw new HttpError(404, 'Interview slot not found');
+        }
 
-      const existing = existingRows[0];
-      const nextInterviewerId = input.interviewerId ?? existing.interviewerId;
-      const nextStartTime = input.startTime ?? existing.startTime;
-      const nextEndTime = input.endTime ?? existing.endTime;
-      const nextStatus = input.status ?? existing.status;
+        const existing = existingRows[0];
+        const nextInterviewerId = input.interviewerId ?? existing.interviewerId;
+        const nextStartTime = input.startTime ?? existing.startTime;
+        const nextEndTime = input.endTime ?? existing.endTime;
+        const nextStatus = input.status ?? existing.status;
 
-      assertValidTimeRange(nextStartTime, nextEndTime);
+        assertValidTimeRange(nextStartTime, nextEndTime);
 
-      const lockedInterviewers = await lockInterviewerRows(tx, [
-        existing.interviewerId,
-        nextInterviewerId,
-      ]);
+        // Enforce Invariant C: slot status must agree with active CONFIRMED booking state.
+        if (input.status !== undefined && input.status !== existing.status) {
+          const activeBooking = await tx.booking.findFirst({
+            where: {
+              slotId: id,
+              status: BookingStatus.CONFIRMED,
+            },
+            select: { id: true },
+          });
 
-      if (!lockedInterviewers.has(nextInterviewerId)) {
-        throw new HttpError(404, 'Interviewer not found');
-      }
+          if (activeBooking && input.status !== SlotStatus.BOOKED) {
+            throw new HttpError(
+              409,
+              'Cannot change status of a slot with an active confirmed booking',
+            );
+          }
 
-      if (nextStatus !== SlotStatus.CANCELLED) {
-        await assertNoOverlap(tx, nextInterviewerId, nextStartTime, nextEndTime, id);
-      }
+          if (!activeBooking && input.status === SlotStatus.BOOKED) {
+            throw new HttpError(
+              409,
+              'Slot status BOOKED can only be set by a confirmed booking',
+            );
+          }
+        }
 
-      return tx.interviewSlot.update({
-        where: { id },
-        data: {
-          interviewerId: nextInterviewerId,
-          startTime: nextStartTime,
-          endTime: nextEndTime,
-          status: nextStatus,
-        },
-        select: slotSelect,
-      });
-    });
+        const lockedInterviewers = await lockInterviewerRows(tx, [
+          existing.interviewerId,
+          nextInterviewerId,
+        ]);
+
+        if (!lockedInterviewers.has(nextInterviewerId)) {
+          throw new HttpError(404, 'Interviewer not found');
+        }
+
+        if (nextStatus !== SlotStatus.CANCELLED) {
+          await assertNoOverlap(tx, nextInterviewerId, nextStartTime, nextEndTime, id);
+        }
+
+        return tx.interviewSlot.update({
+          where: { id },
+          data: {
+            interviewerId: nextInterviewerId,
+            startTime: nextStartTime,
+            endTime: nextEndTime,
+            status: nextStatus,
+          },
+          select: slotSelect,
+        });
+      }),
+    );
   } catch (error) {
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
       throw new HttpError(
