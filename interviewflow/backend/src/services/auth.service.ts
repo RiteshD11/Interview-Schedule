@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { Prisma, UserRole } from '@prisma/client';
 import bcrypt from 'bcrypt';
 import jwt, { SignOptions } from 'jsonwebtoken';
@@ -5,19 +6,25 @@ import { env } from '../config/env';
 import { prisma } from '../config/prisma';
 import { HttpError } from '../utils/httpError';
 import {
+  ForgotPasswordInput,
   isWithinMaxPasswordBytes,
   LoginInput,
   MAX_PASSWORD_UTF8_BYTES,
   RegisterInput,
+  ResetPasswordInput,
 } from '../validation/auth.validation';
 
 const BCRYPT_ROUNDS = 12;
+const RESET_TOKEN_TTL_MS = 15 * 60 * 1000; // 15 minutes
 
 const assertPasswordByteLength = (password: string): void => {
   if (!isWithinMaxPasswordBytes(password)) {
     throw new HttpError(400, `Password must not exceed ${MAX_PASSWORD_UTF8_BYTES} UTF-8 bytes`);
   }
 };
+
+export const hashResetToken = (rawToken: string): string =>
+  crypto.createHash('sha256').update(rawToken, 'utf8').digest('hex');
 
 // Precomputed valid bcrypt hash used to equalize timing when a login email does not exist.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('interviewflow-timing-defense-placeholder', BCRYPT_ROUNDS);
@@ -94,6 +101,7 @@ export const loginUser = async (input: LoginInput): Promise<LoginResult> => {
       email: true,
       role: true,
       passwordHash: true,
+      tokenVersion: true,
     },
   });
 
@@ -108,6 +116,8 @@ export const loginUser = async (input: LoginInput): Promise<LoginResult> => {
     {
       sub: user.id,
       role: user.role,
+      jti: crypto.randomUUID(),
+      tv: user.tokenVersion,
     },
     env.getJwtSecret(),
     {
@@ -124,4 +134,108 @@ export const loginUser = async (input: LoginInput): Promise<LoginResult> => {
       role: user.role,
     },
   };
+};
+
+export const logoutUser = async (params: {
+  jti: string;
+  userId: string;
+  expiresAt: Date;
+}): Promise<void> => {
+  await prisma.revokedToken.upsert({
+    where: { jti: params.jti },
+    update: {},
+    create: {
+      jti: params.jti,
+      userId: params.userId,
+      expiresAt: params.expiresAt,
+    },
+  });
+};
+
+export const requestPasswordReset = async (input: ForgotPasswordInput): Promise<void> => {
+  const email = input.email.trim().toLowerCase();
+
+  const user = await prisma.user.findUnique({
+    where: { email },
+    select: { id: true, email: true },
+  });
+
+  if (!user) {
+    // Do not reveal whether the account exists.
+    return;
+  }
+
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const tokenHash = hashResetToken(rawToken);
+  const expiresAt = new Date(Date.now() + RESET_TOKEN_TTL_MS);
+
+  await prisma.passwordResetToken.create({
+    data: {
+      userId: user.id,
+      tokenHash,
+      expiresAt,
+    },
+  });
+
+  if (!env.isProduction) {
+    // Development-only log to allow local testing without sending real emails.
+    // Never log the stored tokenHash or expose tokens in production.
+    console.info(`[Dev Password Reset] Email: ${user.email} | Token: ${rawToken} | ExpiresAt: ${expiresAt.toISOString()}`);
+  }
+};
+
+export const resetPassword = async (input: ResetPasswordInput): Promise<void> => {
+  assertPasswordByteLength(input.newPassword);
+
+  const tokenHash = hashResetToken(input.token);
+  const now = new Date();
+  const newPasswordHash = await bcrypt.hash(input.newPassword, BCRYPT_ROUNDS);
+
+  await prisma.$transaction(async (tx) => {
+    const resetRecord = await tx.passwordResetToken.findUnique({
+      where: { tokenHash },
+      select: {
+        id: true,
+        userId: true,
+        expiresAt: true,
+        usedAt: true,
+      },
+    });
+
+    if (!resetRecord || resetRecord.usedAt !== null || resetRecord.expiresAt <= now) {
+      throw new HttpError(400, 'Invalid or expired reset token');
+    }
+
+    // Conditional update prevents concurrent double-consumption of the same reset token.
+    const consumed = await tx.passwordResetToken.updateMany({
+      where: {
+        id: resetRecord.id,
+        usedAt: null,
+        expiresAt: { gt: now },
+      },
+      data: { usedAt: now },
+    });
+
+    if (consumed.count !== 1) {
+      throw new HttpError(400, 'Invalid or expired reset token');
+    }
+
+    // Invalidate any other unused reset tokens for this user.
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId: resetRecord.userId,
+        usedAt: null,
+      },
+      data: { usedAt: now },
+    });
+
+    // Update password hash and increment tokenVersion to revoke all existing access tokens.
+    await tx.user.update({
+      where: { id: resetRecord.userId },
+      data: {
+        passwordHash: newPasswordHash,
+        tokenVersion: { increment: 1 },
+      },
+    });
+  });
 };
