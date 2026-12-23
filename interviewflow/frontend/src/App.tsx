@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './auth/AuthContext';
-import { DashboardShell } from './components/DashboardShell';
+import AdminDashboardPage from './pages/AdminDashboardPage';
+import CandidateDashboardPage from './pages/CandidateDashboardPage';
 import ForgotPasswordPage from './pages/ForgotPasswordPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
@@ -27,27 +28,11 @@ export default function App() {
           <Route path="/reset-password" element={<ResetPasswordPage />} />
 
           <Route element={<ProtectedRoute allowedRoles={['CANDIDATE']} />}>
-            <Route
-              path="/candidate"
-              element={
-                <DashboardShell
-                  title="Candidate Dashboard"
-                  description="You are signed in as a candidate. Booking and slot discovery screens will be added in a future phase."
-                />
-              }
-            />
+            <Route path="/candidate" element={<CandidateDashboardPage />} />
           </Route>
 
           <Route element={<ProtectedRoute allowedRoles={['ADMIN']} />}>
-            <Route
-              path="/admin"
-              element={
-                <DashboardShell
-                  title="Admin Dashboard"
-                  description="You are signed in as an administrator. Interviewer and slot management screens will be added in a future phase."
-                />
-              }
-            />
+            <Route path="/admin" element={<AdminDashboardPage />} />
           </Route>
 
           <Route path="*" element={<Navigate to="/" replace />} />

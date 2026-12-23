@@ -1,13 +1,34 @@
 import { useState, type FormEvent } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ApiError } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
 import { Alert } from '../components/Alert';
 import { AuthLayout } from '../components/AuthLayout';
+import type { UserRole } from '../types/api';
+
+interface LocationState {
+  from?: {
+    pathname?: string;
+    search?: string;
+  };
+}
+
+const getSafeRedirect = (role: UserRole, state: LocationState | null): string => {
+  const defaultPath = role === 'ADMIN' ? '/admin' : '/candidate';
+  const targetPath = state?.from?.pathname;
+  if (!targetPath) return defaultPath;
+
+  const allowedPrefix = role === 'ADMIN' ? '/admin' : '/candidate';
+  if (targetPath === allowedPrefix || targetPath.startsWith(`${allowedPrefix}/`)) {
+    return `${targetPath}${state?.from?.search ?? ''}`;
+  }
+  return defaultPath;
+};
 
 export default function LoginPage() {
   const { login, sessionExpired, clearSessionExpired } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -33,7 +54,8 @@ export default function LoginPage() {
     setSubmitting(true);
     try {
       const user = await login(email.trim(), password);
-      navigate(user.role === 'ADMIN' ? '/admin' : '/candidate', { replace: true });
+      const state = location.state as LocationState | null;
+      navigate(getSafeRedirect(user.role, state), { replace: true });
     } catch (err) {
       if (err instanceof ApiError) {
         setError(err.message);

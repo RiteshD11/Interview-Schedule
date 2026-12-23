@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { authApi } from '../api/auth';
 import { ApiError } from '../api/client';
@@ -6,8 +6,17 @@ import { Alert } from '../components/Alert';
 import { AuthLayout } from '../components/AuthLayout';
 
 export default function ResetPasswordPage() {
-  const [searchParams] = useSearchParams();
-  const [token, setToken] = useState(searchParams.get('token') ?? '');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [token, setToken] = useState(() => searchParams.get('token') ?? '');
+
+  // Clear the raw token from the address bar/history while keeping it in component state.
+  useEffect(() => {
+    if (searchParams.has('token')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('token');
+      setSearchParams(next, { replace: true });
+    }
+  }, [searchParams, setSearchParams]);
   const [newPassword, setNewPassword] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
