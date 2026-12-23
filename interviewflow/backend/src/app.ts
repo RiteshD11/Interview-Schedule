@@ -1,11 +1,16 @@
+import path from 'node:path';
 import cors from 'cors';
 import express, { Application } from 'express';
 import helmet from 'helmet';
+import swaggerUi from 'swagger-ui-express';
+import YAML from 'yamljs';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware';
 import adminRoutes from './routes/admin.routes';
 import authRoutes from './routes/auth.routes';
 import candidateRoutes from './routes/candidate.routes';
 import healthRoutes from './routes/health.routes';
+
+const openApiSpec = YAML.load(path.resolve(__dirname, '../../docs/openapi.yaml'));
 
 const app: Application = express();
 
@@ -22,6 +27,9 @@ app.use(
 
 // Parse incoming JSON request bodies
 app.use(express.json());
+
+// API Documentation (Swagger UI)
+app.use('/api-docs', swaggerUi.serve, swaggerUi.setup(openApiSpec));
 
 // Routes
 app.use('/health', healthRoutes);
