@@ -1,0 +1,175 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum UserRole {
+  ADMIN
+  CANDIDATE
+}
+
+enum SlotStatus {
+  AVAILABLE
+  BOOKED
+  CANCELLED
+}
+
+enum BookingStatus {
+  CONFIRMED
+  CANCELLED
+  RESCHEDULED
+}
+
+enum WaitlistStatus {
+  WAITING
+  ASSIGNED
+  CANCELLED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+// ---------------------------------------------------------------------------
+// Models
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(uuid())
+  name         String
+  email        String   @unique
+  passwordHash String
+  role         UserRole @default(CANDIDATE)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  bookings            Booking[]
+  waitlistEntries     WaitlistEntry[]
+  passwordResetTokens PasswordResetToken[]
+
+  @@index([role])
+  @@map("users")
+}
+
+model Interviewer {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  slots InterviewSlot[]
+
+  @@map("interviewers")
+}
+
+model InterviewSlot {
+  id            String     @id @default(uuid())
+  interviewerId String
+  startTime     DateTime
+  endTime       DateTime
+  status        SlotStatus @default(AVAILABLE)
+  createdAt     DateTime   @default(now())
+  updatedAt     DateTime   @updatedAt
+
+  interviewer     Interviewer     @relation(fields: [interviewerId], references: [id], onDelete: Restrict)
+  bookings        Booking[]
+  waitlistEntries WaitlistEntry[]
+
+  @@unique([interviewerId, startTime, endTime])
+  @@index([interviewerId, startTime])
+  @@index([status, startTime])
+  @@map("interview_slots")
+}
+
+// NOTE: MySQL does not support PostgreSQL-style partial unique indexes.
+// We intentionally do NOT add a unique constraint on candidateId or slotId here
+// so that cancelled/rescheduled bookings remain preserved as history and
+// cancelled slots can be booked again.
+//
+// In the booking service (upcoming phase), active-booking invariants will be
+// enforced inside a database transaction using row-level locks (SELECT ... FOR UPDATE)
+// on the candidate User row and the target InterviewSlot row (in a consistent order
+// to avoid deadlocks). See docs/database-design.md for full details.
+model Booking {
+  id          String        @id @default(uuid())
+  candidateId String
+  slotId      String
+  status      BookingStatus @default(CONFIRMED)
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  candidate User          @relation(fields: [candidateId], references: [id], onDelete: Restrict)
+  slot      InterviewSlot @relation(fields: [slotId], references: [id], onDelete: Restrict)
+
+  @@index([candidateId, status])
+  @@index([slotId, status])
+  @@index([createdAt])
+  @@map("bookings")
+}
+
+model WaitlistEntry {
+  id          String         @id @default(uuid())
+  candidateId String
+  slotId      String
+  status      WaitlistStatus @default(WAITING)
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  candidate User          @relation(fields: [candidateId], references: [id], onDelete: Cascade)
+  slot      InterviewSlot @relation(fields: [slotId], references: [id], onDelete: Cascade)
+
+  @@index([slotId, status, createdAt])
+  @@index([candidateId, status])
+  @@map("waitlist_entries")
+}
+
+model OutboxEvent {
+  id          String       @id @default(uuid())
+  eventType   String
+  aggregateId String
+  payload     Json
+  status      OutboxStatus @default(PENDING)
+  attempts    Int          @default(0)
+  createdAt   DateTime     @default(now())
+  processedAt DateTime?
+
+  @@index([status, createdAt])
+  @@index([aggregateId])
+  @@index([eventType])
+  @@map("outbox_events")
+}
+
+model ProcessedEvent {
+  id          String   @id @default(uuid())
+  eventId     String   @unique
+  processedAt DateTime @default(now())
+
+  @@map("processed_events")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, expiresAt])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
