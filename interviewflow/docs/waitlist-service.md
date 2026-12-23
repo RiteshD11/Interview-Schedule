@@ -5,8 +5,7 @@
 InterviewFlow splits scheduling concerns cleanly across two services sharing the same MySQL database (`interviewflow`):
 
 - **TypeScript Backend (`backend/`):**
-  - Authentication, RBAC, interviewer & slot management, candidate bookings, and **waitlist enrollment** (`POST /api/candidate/waitlist`).
-  - Phase 9 will add transactional outbox event emission on booking cancellation.
+  - Authentication, RBAC, interviewer & slot management, candidate bookings, **waitlist enrollment** (`POST /api/candidate/waitlist`), and **transactional outbox emission** (`BOOKING_CANCELLED` inserted atomically in `cancelCandidateBooking` when a `BOOKED` slot returns to `AVAILABLE`).
 - **Python FastAPI Waitlist Service (`waitlist-service/`):**
   - Exposes health endpoints (`GET /health`, `GET /health/db`).
   - Runs an independent polling background worker (`python -m app.worker`) that consumes pending `outbox_events` and assigns freed slots to waitlisted candidates in FIFO order.

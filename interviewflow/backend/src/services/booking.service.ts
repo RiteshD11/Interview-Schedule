@@ -1,4 +1,4 @@
-import { BookingStatus, Prisma, SlotStatus } from '@prisma/client';
+import { BookingStatus, OutboxStatus, Prisma, SlotStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { HttpError } from '../utils/httpError';
 import { runWithDeadlockRetry } from '../utils/transaction';
@@ -251,6 +251,21 @@ export const cancelCandidateBooking = async (candidateId: string, bookingId: str
         data: { status: SlotStatus.AVAILABLE },
       });
       updatedSlotStatus = SlotStatus.AVAILABLE;
+
+      // Emit outbox event atomically inside the same transaction so the
+      // Python waitlist worker discovers the freed slot by polling MySQL.
+      await tx.outboxEvent.create({
+        data: {
+          eventType: 'BOOKING_CANCELLED',
+          aggregateId: existing.id,
+          payload: {
+            bookingId: existing.id,
+            slotId: existing.slotId,
+            candidateId,
+          },
+          status: OutboxStatus.PENDING,
+        },
+      });
     }
 
     return {

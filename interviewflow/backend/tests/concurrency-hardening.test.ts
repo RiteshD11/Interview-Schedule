@@ -121,6 +121,14 @@ before(async () => {
 
 after(async () => {
   if (createdSlotIds.length > 0) {
+    const bookings = await prisma.booking.findMany({
+      where: { slotId: { in: createdSlotIds } },
+      select: { id: true },
+    });
+    const bookingIds = bookings.map((b) => b.id);
+    if (bookingIds.length > 0) {
+      await prisma.outboxEvent.deleteMany({ where: { aggregateId: { in: bookingIds } } });
+    }
     await prisma.booking.deleteMany({ where: { slotId: { in: createdSlotIds } } });
     await prisma.interviewSlot.deleteMany({ where: { id: { in: createdSlotIds } } });
   }
