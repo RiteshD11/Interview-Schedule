@@ -2,6 +2,7 @@ import cors from 'cors';
 import express, { Application } from 'express';
 import helmet from 'helmet';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware';
+import authRoutes from './routes/auth.routes';
 import healthRoutes from './routes/health.routes';
 
 const app: Application = express();
@@ -22,6 +23,7 @@ app.use(express.json());
 
 // Routes
 app.use('/health', healthRoutes);
+app.use('/api/auth', authRoutes);
 
 // 404 and centralized error handling
 app.use(notFoundHandler);

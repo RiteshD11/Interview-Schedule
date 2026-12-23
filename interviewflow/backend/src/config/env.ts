@@ -18,8 +18,34 @@ const parsePort = (value: string | undefined, fallback: number): number => {
   return parsed;
 };
 
+const nodeEnv = process.env.NODE_ENV ?? 'development';
+const isProduction = nodeEnv === 'production';
+
+const rawJwtSecret = process.env.JWT_SECRET?.trim() ?? '';
+
+if (isProduction) {
+  if (!rawJwtSecret || rawJwtSecret.length < 32) {
+    throw new Error('JWT_SECRET must be set and at least 32 characters long in production.');
+  }
+} else if (!rawJwtSecret) {
+  console.warn('[Config] JWT_SECRET is not set. Auth endpoints will fail until it is configured in .env.');
+} else if (rawJwtSecret.length < 32) {
+  console.warn('[Config] JWT_SECRET is shorter than 32 characters. Use a stronger secret in production.');
+}
+
+const getJwtSecret = (): string => {
+  const secret = process.env.JWT_SECRET?.trim() ?? rawJwtSecret;
+  if (!secret) {
+    throw new Error('JWT_SECRET is not configured');
+  }
+  return secret;
+};
+
 export const env = {
   port: parsePort(process.env.PORT, 5000),
-  nodeEnv: process.env.NODE_ENV ?? 'development',
-  isProduction: process.env.NODE_ENV === 'production',
+  nodeEnv,
+  isProduction,
+  jwtExpiresIn: process.env.JWT_EXPIRES_IN?.trim() || '15m',
+  refreshTokenExpiresIn: process.env.REFRESH_TOKEN_EXPIRES_IN?.trim() || '7d',
+  getJwtSecret,
 };
